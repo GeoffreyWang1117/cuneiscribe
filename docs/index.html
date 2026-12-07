@@ -194,6 +194,7 @@
 <section>
     <div class="container">
         <h2>See It in Action</h2>
+        <p>These examples illustrate reading and composition. Translation output depends on the checkpoint you supply.</p>
         <div class="example-grid">
             <div class="example-card">
                 <h3>Reading the Past: Epic of Gilgamesh</h3>
@@ -266,7 +267,7 @@
             </div>
         </div>
         <div class="caveat">
-            <strong>Reliability first:</strong> The system classifies every input, validates every output, and degrades gracefully when uncertain. A tool that says "I'm not sure" is better than one that confidently renders wrong cuneiform.
+            <strong>Display decision.</strong> The pipeline computes a heuristic rule score per transliteration and checks how many lookup units match. It uses these signals to render, add a caveat or return a fallback. The rule score has no probability calibration.
         </div>
     </div>
 </section>
@@ -278,23 +279,23 @@
         <div class="features">
             <div class="feature">
                 <div class="icon">&#x1F4DC;</div>
-                <h3>14,240 Signs</h3>
-                <p>Comprehensive transliteration-to-cuneiform mapping with 95.3% token coverage.</p>
+                <h3>Sign lookup</h3>
+                <p>The TabletCraft manuscript reports 95.3% token coverage on 1,000 transliterations sampled from the Akkademia test set.</p>
             </div>
             <div class="feature">
                 <div class="icon">&#x1F500;</div>
                 <h3>Bidirectional</h3>
-                <p>Akkadian &rarr; English and English &rarr; Akkadian. Read ancient texts or write your own.</p>
+                <p>The manuscript reports corpus scores on the same 2,812 held-out Akkademia validation pairs. Akkadian &rarr; English scored 49.1 BLEU. English &rarr; Akkadian scored 48.5 BLEU using a single reference transliteration per input.</p>
             </div>
             <div class="feature">
                 <div class="icon">&#x1F6E1;</div>
                 <h3>Confidence Gating</h3>
-                <p>Input classification + output validation. Knows when it's unreliable.</p>
+                <p>Length, repetition and character checks flag individual outputs for review.</p>
             </div>
             <div class="feature">
                 <div class="icon">&#x1F3A8;</div>
                 <h3>Tablet Renderer</h3>
-                <p>SVG/PNG clay tablets with authentic Mesopotamian styling. No GPU, &lt;10ms.</p>
+                <p>The manuscript reports &lt;10 ms per tablet for rendering SVG/PNG without a GPU.</p>
             </div>
             <div class="feature">
                 <div class="icon">&#x2328;</div>
@@ -307,6 +308,7 @@
                 <p>Process CSV/JSONL files with full logging and failure reports.</p>
             </div>
         </div>
+        <p>The translation, coverage and timing results above come from TabletCraft and have not been independently remeasured here. The final publication identifier remains unverified.</p>
     </div>
 </section>
 
@@ -314,12 +316,20 @@
 <section>
     <div class="container">
         <h2>Get Started</h2>
+        <p><strong>0.2.1 ships without a sign table.</strong> The wheel and source distribution omit the local 14,240-reading compilation.
+            CDLI declares no data license for its reviewed repository, Akkademia's LICENSE and README give conflicting terms, and the readings lack row-level source records.
+            <a href="https://github.com/GeoffreyWang1117/cuneiscribe/blob/master/THIRD_PARTY_NOTICES.md">Sign table sources and redistribution terms</a>.</p>
+        <p>Supply a UTF-8 JSON file with a <code>transliteration_to_unicode</code> object mapping readings to glyph strings.
+            Pass <code>CuneiScribe(mapping_path="my-signs.json")</code> in Python or set <code>CUNEISCRIBE_MAPPING_PATH</code> for the CLI or Web demo.
+            The examples below assume your table contains the illustrated readings.</p>
         <div class="install-box">
             <span>$</span> pip install cuneiscribe<br><br>
-            <span>$</span> cuneiscribe cuneiform "LUGAL dan-nu"<br>
-            𒈗 𒆗𒉡<br><br>
+            <span>$</span> export CUNEISCRIBE_MAPPING_PATH=/path/to/your/signs.json<br>
+            <span>$</span> cuneiscribe cuneiform "nūr-ili"<br>
+            𒍂<br><br>
             <span>$</span> cuneiscribe render "šar kiš-ša-ti" -o tablet.svg
         </div>
+        <p>Lookup and rendering work without weights. For translation, supply your own compatible checkpoint with <code>--model ./my-checkpoint</code>. A verified download for the paper checkpoint is unavailable here. To select a trusted Hub repository, use <code>hf://owner/repo@COMMIT_SHA</code>.</p>
         <p style="text-align: center; margin-top: 16px;">
             <a href="https://github.com/GeoffreyWang1117/cuneiscribe">GitHub</a> &middot;
             <a href="https://github.com/GeoffreyWang1117/cuneiscribe/blob/master/ROADMAP.md">Roadmap</a>
@@ -332,7 +342,7 @@
     <p>CuneiScribe &mdash; Bridging a 4,000-year cultural gap with NLP</p>
     <p style="margin-top: 8px;">
         All outputs are machine-generated approximations.<br>
-        <a href="https://github.com/GeoffreyWang1117/cuneiscribe">GitHub</a> &middot; Apache 2.0 License
+        <a href="https://github.com/GeoffreyWang1117/cuneiscribe">GitHub</a> &middot; Code licensed under <a href="https://github.com/GeoffreyWang1117/cuneiscribe/blob/master/LICENSE">Apache-2.0</a>
     </p>
 </footer>
 

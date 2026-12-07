@@ -1,6 +1,6 @@
 """Render cuneiform text as clay tablet images (SVG/PNG)."""
 
-from typing import Optional
+from typing import Optional, Union
 
 try:
     import svgwrite
@@ -19,6 +19,20 @@ CLAY_DARK = "#8B7355"  # Aged clay edges
 CLAY_LIGHT = "#D4C4A8"  # Highlight
 TEXT_COLOR = "#3D2B1F"  # Dark brown ink/impression
 BORDER_COLOR = "#6B5B45"
+
+
+def render_tablet(
+    renderer: "TabletRenderer", text: str, format: str,
+    title: Optional[str], output_path: Optional[str],
+) -> Optional[Union[str, bytes]]:
+    """Render a selected display, completing any requested write before returning."""
+    if format == "svg":
+        svg = renderer.render_svg(text, title=title)
+        if output_path:
+            with open(output_path, "w", encoding="utf-8") as stream:
+                stream.write(svg)
+        return svg
+    return renderer.render_png(text, title=title, output_path=output_path)
 
 
 class TabletRenderer:

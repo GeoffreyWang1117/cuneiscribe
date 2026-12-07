@@ -95,23 +95,19 @@ class TestValidator:
 class TestCuneiformConverter:
     @pytest.fixture
     def conv(self):
-        return CuneiformConverter()
+        converter = CuneiformConverter()
+        assert converter.num_signs > 0
+        return converter
 
     def test_basic_logogram(self, conv):
-        if conv.num_signs == 0:
-            pytest.skip("No sign table loaded")
         result = conv.to_cuneiform("LUGAL")
         assert result == "𒈗"
 
     def test_syllabic(self, conv):
-        if conv.num_signs == 0:
-            pytest.skip("No sign table loaded")
         result = conv.to_cuneiform("a-na")
         assert result == "𒀀𒈾"
 
     def test_determinative_stripping(self, conv):
-        if conv.num_signs == 0:
-            pytest.skip("No sign table loaded")
         r1 = conv.to_cuneiform("{d}aš-šur")
         r2 = conv.to_cuneiform("aš-šur")
         assert r1 == r2  # Determinative should be stripped
@@ -124,8 +120,6 @@ class TestCuneiformConverter:
         assert conv.to_cuneiform("") == ""
 
     def test_sign_info(self, conv):
-        if conv.num_signs == 0:
-            pytest.skip("No sign table loaded")
         info = conv.get_sign_info("LUGAL")
         assert info is not None
         assert info["cuneiform"] == "𒈗"

@@ -1,13 +1,31 @@
 """Neural machine translation: English <-> Akkadian transliteration."""
 
+import importlib
 import re
-from typing import Optional, List
+from pathlib import Path
+from threading import Lock
+from typing import List, Optional, Union
 
-import torch
-from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+# torch and transformers take seconds to import and most of a gigabyte of memory.
+# Sign lookup, rendering and gating never need them, so they are imported when a
+# translator first needs them. The module attributes stay available for callers.
+_LAZY = {
+    "torch": ("torch", None),
+    "AutoTokenizer": ("transformers", "AutoTokenizer"),
+    "AutoModelForSeq2SeqLM": ("transformers", "AutoModelForSeq2SeqLM"),
+}
 
 
-_DEFAULT_MODEL = "google/byt5-small"  # Placeholder; will be replaced with HF hub model
+def __getattr__(name):
+    if name not in _LAZY:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module, attribute = _LAZY[name]
+    value = importlib.import_module(module)
+    return getattr(value, attribute) if attribute else value
+
+
+class ModelSourceError(ValueError):
+    """The caller must supply a usable local checkpoint or explicit Hub source."""
 
 
 class AkkadianTranslator:
@@ -19,18 +37,61 @@ class AkkadianTranslator:
         akkadian = translator.to_akkadian("The mighty king")
     """
 
-    def __init__(self, model_path: Optional[str] = None, device: Optional[str] = None):
-        self.model_path = model_path or _DEFAULT_MODEL
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    def __init__(self, model_path: Optional[Union[str, Path]] = None, device: Optional[str] = None):
+        if not model_path or not str(model_path).strip():
+            raise ModelSourceError("Supply model_path as a local checkpoint directory or hf://owner/repo[@revision]")
+        self.model_path = model_path
+        if device is None:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = device
         self._model = None
         self._tokenizer = None
+        self._load_lock = Lock()
 
     def _load(self):
-        if self._model is not None:
-            return
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_path)
-        self._model = AutoModelForSeq2SeqLM.from_pretrained(self.model_path)
-        self._model.to(self.device).eval()
+        with self._load_lock:
+            if self._model is not None:
+                return
+            source, options = self._resolve_source()
+            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+            try:
+                tokenizer = AutoTokenizer.from_pretrained(source, **options)
+                model = AutoModelForSeq2SeqLM.from_pretrained(source, **options)
+            except (OSError, ValueError) as exc:
+                raise ModelSourceError(f"Cannot load translation model {self.model_path!r}: {exc}") from exc
+            model.to(self.device).eval()
+            self._tokenizer, self._model = tokenizer, model
+
+    def check_source(self) -> None:
+        """Validate the model source now, without loading weights or using the network."""
+        self._resolve_source()
+
+    def _resolve_source(self):
+        source = str(self.model_path)
+        if source.startswith("hf://"):
+            source, separator, revision = source.removeprefix("hf://").partition("@")
+            if "/" not in source or (separator and not revision.strip()):
+                raise ModelSourceError("Use hf://owner/repo or hf://owner/repo@revision")
+            from huggingface_hub.utils import validate_repo_id
+            try:
+                validate_repo_id(source)
+            except ValueError as exc:
+                raise ModelSourceError(str(exc)) from exc
+            # Transformers gives a local path precedence over an identical Hub repo ID.
+            if Path(source).exists():
+                raise ModelSourceError(f"A local path shadows Hub repository {source!r}. "
+                                       "Select the Hub source from a different working directory.")
+            options = {"revision": revision or None}
+        else:
+            directory = Path(source).expanduser()
+            if not directory.is_dir():
+                raise ModelSourceError(f"Expected a local checkpoint directory at {source!r}. "
+                                       "To select a Hub repository, use hf://owner/repo.")
+            source = str(directory.resolve())
+            options = {"local_files_only": True}
+
+        return source, options
 
     def _preprocess_akkadian(self, text: str) -> str:
         """Normalize Akkadian transliteration."""
@@ -71,6 +132,7 @@ class AkkadianTranslator:
         return self._generate(source, num_beams, max_length)
 
     def _generate(self, source: str, num_beams: int, max_length: int) -> str:
+        import torch
         enc = self._tokenizer(
             source, return_tensors="pt", max_length=512, truncation=True
         ).to(self.device)
@@ -98,6 +160,7 @@ class AkkadianTranslator:
             List of translated texts
         """
         self._load()
+        import torch
         results = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]

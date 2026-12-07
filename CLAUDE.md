@@ -25,7 +25,7 @@ cuneiscribe/
 
 - `knowledge/sign_tables/transliteration_mapping.json` — 14,240 sign mappings (DO NOT hand-edit)
 - `knowledge/dictionaries/` — Akkadian dictionaries (6.6K + 17K lemmas)
-- `models/byt5-base-akkadian/` — Model weights (BLEU 49.1, not in git, use git-lfs)
+- `models/byt5-base-akkadian/` — Tracked configuration and tokenizer files. Supply your own translation weights. See the README for model selection and the manuscript's directional BLEU scores.
 - `ROADMAP.md` — Engineering roadmap with phased milestones
 
 ## Commands
@@ -35,13 +35,14 @@ cuneiscribe/
 python -m cuneiscribe.interfaces.cli cuneiform "LUGAL dan-nu"
 python -m cuneiscribe.interfaces.cli classify "The king rules"
 python -m cuneiscribe.interfaces.cli render "šar kiš-ša-ti" -o tablet.svg
-python -m cuneiscribe.interfaces.cli craft "The king rules" --model models/byt5-base-akkadian --json
+# Replace ./my-checkpoint with your local translation checkpoint
+python -m cuneiscribe.interfaces.cli craft "The king rules" --model ./my-checkpoint --json
 
 # Tests
 python -m pytest tests/ -v
 
 # Web demo
-python -m cuneiscribe.interfaces.demo --model models/byt5-base-akkadian
+python -m cuneiscribe.interfaces.demo
 ```
 
 ## Design principles

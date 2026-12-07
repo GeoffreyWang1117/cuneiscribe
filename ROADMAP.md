@@ -69,7 +69,7 @@ Every release binds **5 artifact versions**:
 |----------|---------|-----|
 | Training corpus | `corpus-v1.0-116k-bidir` | Data changes affect model behavior |
 | Preprocessing rules | `rules-v1.2` | Normalization affects inputs |
-| Model checkpoint | `byt5-base-ckpt44000` | Model weights |
+| Model checkpoint | User-supplied checkpoint revision | Identify the weights used in a run |
 | Sign table | `signs-v1.0-14240` | Mapping changes affect rendering |
 | Renderer | `render-v1.0` | Visual output changes |
 
@@ -80,7 +80,7 @@ If a user reports "this sentence looked different last month," we can trace whic
 | Type | Purpose |
 |------|---------|
 | **Regression set** | Fixed inputs (names, short phrases, museum examples), must pass on every release |
-| **Mapping integrity** | Sign table coverage ≥ 95.3%, logogram/syllabic breakdown stable |
+| **Mapping integrity** | Track the ≥95.3% token coverage target on comparable samples and check the logogram/syllabic breakdown. The manuscript sampled 1,000 Akkademia test transliterations. |
 | **Adversarial inputs** | Emoji, HTML, ultra-long, mixed-language, prompt injection — must not crash or hallucinate |
 | **Human review benchmark** | Domain experts rate outputs as "acceptable for display" / "acceptable for teaching" / "not displayable" |
 
@@ -117,7 +117,7 @@ If a user reports "this sentence looked different last month," we can trace whic
 | **Public demo** | HF Spaces / lightweight hosting | Experience mode, short text cache, CPU renderer, rate limited |
 | **Research/education** | Local or private deployment | Full pipeline, GPU for model, exportable results |
 
-Renderer is CPU-only (<10ms/tablet). GPU only needed for translation model. Common short texts can be cached to avoid model inference entirely.
+The renderer runs on CPU. The TabletCraft manuscript reports <10 ms per tablet for rendering alone. Translation can use a GPU. Common short texts can be cached to avoid model inference entirely.
 
 ## Domain Gap: The Fundamental Constraint
 

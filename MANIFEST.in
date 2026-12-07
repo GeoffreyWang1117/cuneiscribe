@@ -1,0 +1,6 @@
+# Source-tree tests exercise the documented examples and the Spaces entry point.
+include app.py docs/index.html tests/conftest.py
+# Keep the local reading tables, dictionaries and checkpoints out of the sdist.
+prune knowledge
+prune models
+global-exclude *.json *.safetensors *.bin *.pt *.pth *.ckpt

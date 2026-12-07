@@ -3,14 +3,22 @@
 import csv
 import json
 import logging
+import os
 from pathlib import Path
 from typing import List, Optional
+from uuid import uuid4
 
-from cuneiscribe.pipeline.classifier import classify
-from cuneiscribe.pipeline.validator import validate
+from cuneiscribe.pipeline.gating import assess_transliteration, prepare_translation
 from cuneiscribe.knowledge.cuneiform import CuneiformConverter
 
 logger = logging.getLogger("cuneiscribe.batch")
+
+_CSV_FIELDS = (
+    "index", "input", "direction", "input_type", "mode", "classify_confidence",
+    "classify_warnings", "english", "status", "akkadian", "valid", "validate_score",
+    "validate_issues", "cuneiform", "suggestion", "warnings", "validation_score",
+    "mapping_coverage", "unknown",
+)
 
 
 def process_batch(
@@ -34,54 +42,22 @@ def process_batch(
         converter = CuneiformConverter()
 
     results = []
-    stats = {"total": len(inputs), "rendered": 0, "fallback": 0, "rejected": 0}
+    stats = {"total": len(inputs), "eligible": 0, "fallback": 0, "rejected": 0, "skipped_no_model": 0}
 
     for i, text in enumerate(inputs):
-        row = {"index": i, "input": text}
+        row = {"index": i, "input": text, "direction": direction}
 
         if direction == "en2ak":
-            # Classify
-            cls = classify(text)
-            row["input_type"] = cls.input_type.value
-            row["mode"] = cls.suggested_mode
-            row["classify_confidence"] = cls.confidence
-            row["classify_warnings"] = cls.warnings
-
-            if cls.input_type.value == "anomalous":
-                row["status"] = "rejected"
-                row["akkadian"] = ""
-                row["cuneiform"] = ""
-                stats["rejected"] += 1
-                results.append(row)
-                continue
-
-            # Translate
-            if translator is not None:
-                akkadian = translator.to_akkadian(text)
-            else:
-                row["status"] = "skipped_no_model"
-                row["akkadian"] = ""
-                row["cuneiform"] = ""
-                results.append(row)
-                continue
-
-            row["akkadian"] = akkadian
-
-            # Validate
-            val = validate(akkadian, text)
-            row["valid"] = val.valid
-            row["validate_score"] = val.score
-            row["validate_issues"] = val.issues
-            row["suggestion"] = val.suggestion
-
-            if val.suggestion == "fallback":
-                row["status"] = "fallback"
-                row["cuneiform"] = ""
-                stats["fallback"] += 1
-            else:
-                row["cuneiform"] = converter.to_cuneiform(akkadian)
-                row["status"] = val.suggestion  # "render" or "render_with_caveat"
-                stats["rendered"] += 1
+            cls, decision = prepare_translation(text, translator, converter)
+            row.update(
+                input_type=cls.input_type.value, mode=cls.suggested_mode,
+                classify_confidence=cls.confidence, classify_warnings=cls.warnings,
+                status=decision.status, akkadian=decision.akkadian,
+            )
+            if decision.validation is not None:
+                row.update(valid=decision.validation.valid, validate_score=decision.validation.score,
+                           validate_issues=decision.validation.issues)
+            row["cuneiform"] = decision.mapping.text if decision.suggestion != "fallback" else ""
 
         elif direction == "ak2en":
             if translator is not None:
@@ -90,68 +66,104 @@ def process_batch(
             else:
                 row["english"] = ""
                 row["status"] = "skipped_no_model"
-            row["cuneiform"] = converter.to_cuneiform(text)
-            stats["rendered"] += 1
+            # The suggestion refers to the input signs. Preserve the translation and lookup text.
+            decision = assess_transliteration(text, converter)
+            row["cuneiform"] = decision.mapping.text
 
+        else:
+            results.append(row)
+            continue
+
+        row.update(
+            suggestion=decision.suggestion, warnings=decision.warnings,
+            validation_score=decision.validation.score if decision.validation is not None else None,
+            mapping_coverage=decision.mapping.coverage if decision.mapping is not None else None,
+            unknown=decision.mapping.unknown if decision.mapping is not None else None,
+        )
+        if decision.status in ("fallback", "rejected", "skipped_no_model"):
+            stats[decision.status] += 1
+        elif decision.suggestion != "fallback":
+            stats["eligible"] += 1
         results.append(row)
 
     logger.info(
         f"Batch complete: {stats['total']} items, "
-        f"{stats['rendered']} rendered, {stats['fallback']} fallback, "
-        f"{stats['rejected']} rejected"
+        f"{stats['eligible']} eligible for display, {stats['fallback']} fallback, "
+        f"{stats['rejected']} rejected, {stats['skipped_no_model']} skipped (no model)"
     )
     return results
 
 
 def read_input(path: str) -> List[str]:
-    """Read input from CSV or JSONL file."""
+    """Read input from CSV, JSONL or plain text (one item per line).
+
+    Blank JSONL lines are skipped, a UTF-8 byte order mark is accepted and an
+    empty CSV is an empty batch. A malformed JSONL line names its line number.
+    """
     p = Path(path)
     texts = []
     if p.suffix == ".jsonl":
-        with open(p, encoding="utf-8") as f:
-            for line in f:
-                obj = json.loads(line.strip())
+        with open(p, encoding="utf-8-sig") as f:
+            for lineno, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError as exc:
+                    raise ValueError(f"{p}:{lineno}: invalid JSON: {exc}") from exc
+                if not isinstance(obj, dict):
+                    raise ValueError(f"{p}:{lineno}: expected a JSON object with a 'text' or 'input' field")
                 texts.append(obj.get("text", obj.get("input", "")))
     elif p.suffix == ".csv":
-        with open(p, encoding="utf-8") as f:
+        with open(p, encoding="utf-8-sig", newline="") as f:
             reader = csv.DictReader(f)
-            col = None
-            for name in ["text", "input", "transliteration", "english"]:
-                if name in reader.fieldnames:
-                    col = name
-                    break
-            if col is None:
-                col = reader.fieldnames[0]
+            if not reader.fieldnames:
+                return []
+            col = next((name for name in ["text", "input", "transliteration", "english"]
+                        if name in reader.fieldnames), reader.fieldnames[0])
             for row in reader:
                 texts.append(row[col])
     else:
-        # Plain text, one per line
-        with open(p, encoding="utf-8") as f:
+        with open(p, encoding="utf-8-sig") as f:
             texts = [line.strip() for line in f if line.strip()]
     return texts
 
 
+def _write_csv(results, stream):
+    extra_fields = sorted({key for row in results for key in row}.difference(_CSV_FIELDS))
+    writer = csv.DictWriter(stream, fieldnames=[*_CSV_FIELDS, *extra_fields])
+    writer.writeheader()
+    for row in results:
+        writer.writerow({
+            key: json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value
+            for key, value in row.items()
+        })
+
+
 def write_output(results: List[dict], path: str):
-    """Write results to CSV or JSONL."""
+    """Atomically replace a CSV, JSONL, or JSON export after writing the full batch."""
     p = Path(path)
-    if p.suffix == ".jsonl":
-        with open(p, "w", encoding="utf-8") as f:
-            for r in results:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    elif p.suffix == ".csv":
-        if not results:
-            return
-        keys = results[0].keys()
-        with open(p, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=keys)
-            writer.writeheader()
-            for r in results:
-                # Flatten lists to strings for CSV
-                flat = {}
-                for k, v in r.items():
-                    flat[k] = json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v
-                writer.writerow(flat)
-    else:
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(results, f, ensure_ascii=False, indent=2)
+    try:
+        previous_mode = p.stat().st_mode & 0o777
+    except FileNotFoundError:
+        previous_mode = None
+    staged = p.with_name(f".cuneiscribe-{uuid4().hex}.tmp")
+    # New exports follow the umask. Replacements stay private until the write completes.
+    create_mode = 0o666 if previous_mode is None else 0o600
+    fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, create_mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            if p.suffix == ".csv":
+                _write_csv(results, stream)
+            elif p.suffix == ".jsonl":
+                for row in results:
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+            else:
+                json.dump(results, stream, ensure_ascii=False, indent=2)
+        if previous_mode is not None:
+            staged.chmod(previous_mode)
+        os.replace(staged, p)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
     logger.info(f"Output written to {path} ({len(results)} rows)")

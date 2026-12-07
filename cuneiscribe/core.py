@@ -1,55 +1,46 @@
-"""CuneiScribe: end-to-end pipeline with confidence gating.
-
-The core orchestrator routes inputs through classification → translation →
-validation → conversion → rendering, with graceful degradation at each step.
-"""
+"""CuneiScribe: end-to-end pipeline with confidence gating."""
 
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Callable, List, Optional, Union
 
-from cuneiscribe.pipeline.classifier import classify, InputType
-from cuneiscribe.pipeline.validator import validate
-from cuneiscribe.models.translator import AkkadianTranslator
+from cuneiscribe.interfaces.renderer import TabletRenderer, render_tablet
 from cuneiscribe.knowledge.cuneiform import CuneiformConverter
-from cuneiscribe.interfaces.renderer import TabletRenderer
+from cuneiscribe.models.translator import AkkadianTranslator
+from cuneiscribe.pipeline.classifier import Classification
+from cuneiscribe.pipeline.gating import DisplayDecision, assess_transliteration, prepare_translation
 
 
 @dataclass
 class CraftResult:
-    """Full result with intermediate layers and confidence info."""
+    """Display recommendation, diagnostic evidence and output of this request."""
     input_text: str
     input_type: str
     akkadian: str
     cuneiform: str
-    image: Optional[str]  # SVG string or PNG bytes
+    image: Optional[Union[str, bytes]]
     confidence: float
     warnings: List[str] = field(default_factory=list)
-    mode: str = "experience"  # "experience", "educational", "research"
-    suggestion: str = "render"  # "render", "render_with_caveat", "fallback"
+    mode: str = "experience"
+    suggestion: str = "render"
+    mapping_coverage: Optional[float] = None
+    validation_score: Optional[float] = None
+    unknown: Optional[List[str]] = None
+    saved_path: Optional[str] = None
+    forced: bool = False
 
 
 class CuneiScribe:
-    """End-to-end pipeline with confidence gating.
-
-    Usage:
-        tc = CuneiScribe(model_path="models/byt5-base-akkadian")
-        result = tc.craft("The king rules the land")
-
-        # result.confidence > 0.7 → safe to display
-        # result.warnings → list of caveats
-        # result.suggestion → "render" / "render_with_caveat" / "fallback"
-        # result.image → SVG string (if rendered)
-        # result.akkadian → transliteration (always present)
-    """
+    """Translate, assess and render a tablet, or render a supplied transliteration."""
 
     def __init__(
         self,
         model_path: Optional[str] = None,
         mapping_path: Optional[str] = None,
+        *, renderer: Optional[TabletRenderer] = None,
     ):
         self.translator = AkkadianTranslator(model_path) if model_path else None
         self.converter = CuneiformConverter(mapping_path)
-        self.renderer = TabletRenderer()
+        self.renderer = TabletRenderer() if renderer is None else renderer
 
     def craft(
         self,
@@ -57,97 +48,62 @@ class CuneiScribe:
         format: str = "svg",
         force_render: bool = False,
         output_path: Optional[str] = None,
+        *, check_translation: Optional[Callable[[str], None]] = None,
     ) -> CraftResult:
-        """Full pipeline with confidence gating.
+        """Translate English and render an accepted result.
 
-        Args:
-            english_text: Input text
-            format: "svg" or "png"
-            force_render: Skip validation and render regardless (research mode)
-            output_path: Save image to file
-
-        Returns:
-            CraftResult with all intermediate layers and confidence info
+        An explicit research override may render a quality fallback. The result
+        keeps the original suggestion and records whether the override was used.
+        A display adapter can supply check_translation to reject generated text
+        before validation and mapping. Its exception propagates to the adapter.
         """
-        # Step 1: Classify input
-        classification = classify(english_text)
-        warnings = list(classification.warnings)
-
-        # Step 2: Handle anomalous input
-        if classification.input_type == InputType.ANOMALOUS:
-            return CraftResult(
-                input_text=english_text, input_type="anomalous",
-                akkadian="", cuneiform="", image=None, confidence=0.0,
-                warnings=warnings + ["Input rejected: " + "; ".join(classification.warnings)],
-                mode=classification.suggested_mode, suggestion="fallback",
-            )
-
-        # Step 3: Translate
-        if self.translator is None:
-            return CraftResult(
-                input_text=english_text, input_type=classification.input_type.value,
-                akkadian="", cuneiform="", image=None, confidence=0.0,
-                warnings=["No translation model loaded"],
-                mode=classification.suggested_mode, suggestion="fallback",
-            )
-
-        akkadian = self.translator.to_akkadian(english_text)
-
-        # Step 4: Validate transliteration
-        validation = validate(akkadian, english_text)
-        warnings.extend(validation.issues)
-
-        # Step 5: Confidence gating — fallback if unreliable
-        if not force_render and validation.suggestion == "fallback":
-            return CraftResult(
-                input_text=english_text, input_type=classification.input_type.value,
-                akkadian=akkadian, cuneiform="", image=None,
-                confidence=validation.score,
-                warnings=warnings + ["Output did not pass validation; showing transliteration only"],
-                mode=classification.suggested_mode, suggestion="fallback",
-            )
-
-        # Step 6: Convert to cuneiform
-        cuneiform = self.converter.to_cuneiform(akkadian)
-
-        # Step 7: Render tablet
-        title = english_text[:80]
-        if validation.suggestion == "render_with_caveat":
-            title = f"[approximate] {title}"
-
-        if format == "svg":
-            image = self.renderer.render_svg(cuneiform, title=title)
-            if output_path:
-                with open(output_path, "w", encoding="utf-8") as f:
-                    f.write(image)
-        else:
-            image = self.renderer.render_png(cuneiform, title=title, output_path=output_path)
-
-        warnings.append("Machine-generated Akkadian — approximate rendering, not authentic ancient text")
-
-        return CraftResult(
-            input_text=english_text, input_type=classification.input_type.value,
-            akkadian=akkadian, cuneiform=cuneiform, image=image,
-            confidence=validation.score, warnings=warnings,
-            mode=classification.suggested_mode, suggestion=validation.suggestion,
+        classification, decision = prepare_translation(
+            english_text, self.translator, self.converter, check_translation=check_translation,
+        )
+        return self._render_result(
+            english_text, decision, english_text[:80], format, output_path,
+            classification=classification, force_render=force_render,
         )
 
     def transliterate_and_render(
         self, transliteration: str, format: str = "svg",
         title: Optional[str] = None, output_path: Optional[str] = None,
+        *, use_input_title: bool = True,
     ) -> CraftResult:
-        """Convert known transliteration → cuneiform → tablet (no NMT, no gating)."""
-        cuneiform = self.converter.to_cuneiform(transliteration)
-        t = title or transliteration[:80]
-        if format == "svg":
-            image = self.renderer.render_svg(cuneiform, title=t)
-            if output_path:
-                with open(output_path, "w", encoding="utf-8") as f:
-                    f.write(image)
-        else:
-            image = self.renderer.render_png(cuneiform, title=t, output_path=output_path)
-        return CraftResult(
-            input_text=transliteration, input_type="transliteration",
-            akkadian=transliteration, cuneiform=cuneiform, image=image,
-            confidence=1.0, warnings=[], mode="experience", suggestion="render",
+        """Render supplied transliteration, using it as the default title if requested."""
+        decision = assess_transliteration(transliteration, self.converter)
+        caption = title or (transliteration[:80] if use_input_title else "")
+        return self._render_result(transliteration, decision, caption, format, output_path)
+
+    def _render_result(
+        self, text: str, decision: DisplayDecision, title: str,
+        format: str, output_path: Optional[str],
+        *, classification: Optional[Classification] = None, force_render: bool = False,
+    ) -> CraftResult:
+        mapping = decision.mapping
+        score = decision.validation.score if decision.validation is not None else None
+        coverage = mapping.coverage if mapping is not None else None
+        confidence = coverage if classification is None else score
+        result = CraftResult(
+            input_text=text, input_type=classification.input_type.value if classification else "transliteration",
+            mode=classification.suggested_mode if classification else "experience",
+            akkadian=decision.akkadian, cuneiform="", image=None, confidence=confidence or 0.0,
+            warnings=decision.warnings, suggestion=decision.suggestion,
+            validation_score=score, mapping_coverage=coverage, unknown=mapping.unknown if mapping else None,
         )
+        if mapping is None:
+            return result
+        if result.suggestion == "fallback":
+            if not force_render:
+                return result
+            result.forced = True
+            result.warnings.append("Research override: forced rendering of a quality fallback")
+        if classification is not None:
+            result.warnings.append("Machine-generated Akkadian — approximate rendering, not authentic ancient text")
+        result.cuneiform = mapping.text
+        if result.suggestion != "render":
+            title = f"[approximate] {title}".rstrip()
+        result.image = render_tablet(self.renderer, result.cuneiform, format, title, output_path)
+        if output_path:
+            result.saved_path = str(output_path)
+        return result

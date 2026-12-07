@@ -10,8 +10,8 @@ Based on best practices from top competition notebooks:
 5. BF16 inference + BetterTransformer + bucket batching
 
 Usage:
-    python src/inference_mbr.py --models MODEL1 MODEL2 ... --test_csv data/kaggle/test.csv
-    python src/inference_mbr.py --eval  # evaluate on validation set
+    python scripts/inference_mbr.py --models MODEL1 MODEL2 ... --test_csv data/kaggle/test.csv --output_dir OUT
+    python scripts/inference_mbr.py --models MODEL1 --eval --project_root ROOT  # Akkademia validation set
 """
 import os
 import re
@@ -36,7 +36,17 @@ import sacrebleu
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(message)s", level=logging.INFO)
 logger = logging.getLogger("mbr_inference")
 
-PROJECT_ROOT = Path("/home/coder-gw/kaggle/DPC-Akkadian2English")
+# Data and experiment root: baselines/Akkademia/NMT_input, data/kaggle and
+# experiments/ live under it. Set it with --project_root or CUNEISCRIBE_TRAIN_ROOT;
+# there is no machine-specific default.
+PROJECT_ROOT: Optional[Path] = None
+
+
+def require_root() -> Path:
+    if PROJECT_ROOT is None:
+        raise SystemExit("Set the data root with --project_root or CUNEISCRIBE_TRAIN_ROOT, "
+                         "or pass --output_dir for inference on --test_csv")
+    return PROJECT_ROOT
 
 
 # ============================================================
@@ -50,7 +60,7 @@ class MBRConfig:
 
     # Input/output
     test_data_path: str = ""
-    output_dir: str = str(PROJECT_ROOT / "experiments" / "mbr_output")
+    output_dir: str = ""  # default: <project root>/experiments/mbr_output
 
     # Sequence limits
     max_input_length: int = 512
@@ -554,7 +564,7 @@ def model_soup(model_paths: List[str], weights: Optional[List[float]] = None,
     base_model.load_state_dict(base_sd)
 
     if output_path is None:
-        output_path = str(PROJECT_ROOT / "experiments" / "model_soup")
+        output_path = str(require_root() / "experiments" / "model_soup")
     Path(output_path).mkdir(parents=True, exist_ok=True)
 
     base_model.save_pretrained(output_path)
@@ -571,6 +581,7 @@ def model_soup(model_paths: List[str], weights: Optional[List[float]] = None,
 # ============================================================
 
 def main():
+    global PROJECT_ROOT
     parser = argparse.ArgumentParser(description="Multi-model MBR inference")
     parser.add_argument("--models", nargs="+", required=True, help="Model paths")
     parser.add_argument("--test_csv", type=str, default=None, help="Test CSV path")
@@ -585,6 +596,8 @@ def main():
                         help="Use sqrt(BLEU*chrF++) as MBR utility")
     parser.add_argument("--soup", action="store_true", help="Merge models before inference")
     parser.add_argument("--soup_weights", nargs="+", type=float, default=None)
+    parser.add_argument("--project_root", type=str, default=None,
+                        help="Data root (default: $CUNEISCRIBE_TRAIN_ROOT)")
     args = parser.parse_args()
 
     cfg = MBRConfig()
@@ -594,8 +607,13 @@ def main():
     cfg.num_beam_cands = args.num_beam_cands
     cfg.use_sampling = not args.no_sampling
     cfg.use_competition_utility = args.competition_utility
-    if args.output_dir:
-        cfg.output_dir = args.output_dir
+    root = args.project_root or os.environ.get("CUNEISCRIBE_TRAIN_ROOT")
+    PROJECT_ROOT = Path(root).expanduser().resolve() if root else None
+    cfg.output_dir = args.output_dir or str(require_root() / "experiments" / "mbr_output")
+    if args.eval:
+        val_dir = require_root() / "baselines" / "Akkademia" / "NMT_input"
+        if not (val_dir / "valid.tr").is_file():
+            raise SystemExit(f"No Akkademia validation split at {val_dir}")
 
     Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
 
@@ -609,8 +627,8 @@ def main():
 
     if args.eval:
         # Evaluate on Akkademia validation set
-        val_tr = PROJECT_ROOT / "baselines" / "Akkademia" / "NMT_input" / "valid.tr"
-        val_en = PROJECT_ROOT / "baselines" / "Akkademia" / "NMT_input" / "valid.en"
+        val_tr = val_dir / "valid.tr"
+        val_en = val_dir / "valid.en"
         with open(val_tr) as f:
             sources = [line.strip() for line in f]
         with open(val_en) as f:

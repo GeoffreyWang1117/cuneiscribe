@@ -1,66 +1,78 @@
 """Gradio web demo for CuneiScribe with confidence gating."""
 
+import re
 from typing import Optional
+
+from cuneiscribe.interfaces.renderer import TabletRenderer
+
+_MAX_TEXT_CHARS = 2000
+_MAX_TABLET_LINES = 40
+# XML 1.0's Char production applies to literal text nodes, even after escaping.
+_INVALID_XML_CHAR = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+class _WebDisplayError(ValueError):
+    """Feedback for a request that cannot be displayed in the demo."""
+
+
+def _check_web_text(text: str, label: str = "Translation") -> None:
+    if not isinstance(text, str):
+        raise _WebDisplayError(f"{label} must be text.")
+    if len(text) > _MAX_TEXT_CHARS:
+        raise _WebDisplayError(f"{label} exceeds the limit of {_MAX_TEXT_CHARS} characters.")
+    if _INVALID_XML_CHAR.search(text):
+        raise _WebDisplayError(f"{label} contains a character that XML cannot represent.")
+
+
+class _WebTabletRenderer(TabletRenderer):
+    def _wrap_text(self, text: str) -> list:
+        _check_web_text(text, "Cuneiform output")
+        lines = super()._wrap_text(text)
+        if len(lines) > _MAX_TABLET_LINES:
+            raise _WebDisplayError(f"Tablet exceeds the limit of {_MAX_TABLET_LINES} lines.")
+        return lines
 
 
 def create_demo(model_path: Optional[str] = None):
     """Create a Gradio demo with 4-panel display and confidence gating."""
     import gradio as gr
-    from cuneiscribe.knowledge.cuneiform import CuneiformConverter
-    from cuneiscribe.interfaces.renderer import TabletRenderer
-    from cuneiscribe.pipeline.classifier import classify
-    from cuneiscribe.pipeline.validator import validate
+    from cuneiscribe.core import CuneiScribe
 
-    conv = CuneiformConverter()
-    renderer = TabletRenderer(width=600, font_size=30, chars_per_line=18)
+    renderer = _WebTabletRenderer(width=600, font_size=30, chars_per_line=18)
+    scribe = CuneiScribe(model_path=model_path, renderer=renderer)
 
-    translator = None
-    if model_path:
-        from cuneiscribe.models.translator import AkkadianTranslator
-        translator = AkkadianTranslator(model_path)
+    def status_text(result):
+        coverage = "n/a" if result.mapping_coverage is None else f"{result.mapping_coverage:.2f}"
+        score = "n/a" if result.validation_score is None else f"{result.validation_score:.2f}"
+        return f"Validation score: {score} — Mapping coverage: {coverage} — {result.suggestion.upper()}"
 
     def transliterate_tab(transliteration: str):
-        cuneiform = conv.to_cuneiform(transliteration)
-        svg = renderer.render_svg(cuneiform, title=transliteration[:80])
-        return cuneiform, svg, "1.00 (direct transliteration)", ""
+        try:
+            _check_web_text(transliteration, "Input")
+            result = scribe.transliterate_and_render(transliteration)
+        except _WebDisplayError as exc:
+            return "", "", "REJECTED", str(exc)
+        return result.cuneiform, result.image or "", status_text(result), "\n".join(result.warnings)
 
     def craft_tab(english_text: str):
-        if translator is None:
-            return "", "", "", "No model loaded", ""
-
-        # Classify
-        cls = classify(english_text)
-        if cls.input_type.value == "anomalous":
-            return "", "", "", f"Input rejected: {'; '.join(cls.warnings)}", ""
-
-        # Translate
-        akkadian = translator.to_akkadian(english_text)
-
-        # Validate
-        val = validate(akkadian, english_text)
-
-        # Convert + render (or fallback)
-        if val.suggestion == "fallback":
-            warnings = cls.warnings + val.issues + ["Output did not pass validation"]
-            return akkadian, "", "", "\n".join(warnings), f"Confidence: {val.score:.2f} — FALLBACK"
-
-        cuneiform = conv.to_cuneiform(akkadian)
-        title = english_text[:80]
-        if val.suggestion == "render_with_caveat":
-            title = f"[approximate] {title}"
-        svg = renderer.render_svg(cuneiform, title=title)
-
-        all_warnings = cls.warnings + val.issues
-        all_warnings.append("Machine-generated — approximate rendering, not authentic ancient text")
-        warning_text = "\n".join(all_warnings) if all_warnings else ""
-        conf_text = f"Confidence: {val.score:.2f} — {val.suggestion.upper()}"
-
-        return akkadian, cuneiform, svg, warning_text, conf_text
+        try:
+            _check_web_text(english_text, "Input")
+            result = scribe.craft(english_text, check_translation=_check_web_text)
+        except _WebDisplayError as exc:
+            return "", "", "", str(exc), "REJECTED"
+        return (result.akkadian, result.cuneiform, result.image or "",
+                "\n".join(result.warnings), status_text(result))
 
     def translate_to_english(akkadian_text: str):
-        if translator is None:
-            return "No model loaded"
-        return translator.to_english(akkadian_text)
+        try:
+            _check_web_text(akkadian_text, "Input")
+            if scribe.translator is None:
+                return "No model loaded"
+            translation = scribe.translator.to_english(akkadian_text)
+            _check_web_text(translation)
+            return translation
+        except _WebDisplayError as exc:
+            return str(exc)
 
     with gr.Blocks(
         title="CuneiScribe",
@@ -91,7 +103,7 @@ def create_demo(model_path: Optional[str] = None):
                     with gr.Column():
                         cuneiform_out1 = gr.Textbox(label="Cuneiform Unicode")
                         tablet_svg1 = gr.HTML(label="Clay Tablet")
-                        conf_out1 = gr.Textbox(label="Confidence")
+                        conf_out1 = gr.Textbox(label="Display assessment")
                         warn_out1 = gr.Textbox(label="Warnings")
 
                 translit_btn.click(
@@ -109,7 +121,7 @@ def create_demo(model_path: Optional[str] = None):
                 )
 
             # Tab 2: English -> Tablet (requires model, with gating)
-            if translator is not None:
+            if scribe.translator is not None:
                 with gr.TabItem("English -> Clay Tablet"):
                     gr.Markdown(
                         "Type English text. The system classifies your input, "
@@ -129,7 +141,7 @@ def create_demo(model_path: Optional[str] = None):
                             cun_out = gr.Textbox(label="Cuneiform Unicode")
                             tablet_svg2 = gr.HTML(label="Clay Tablet")
                             warn_out2 = gr.Textbox(label="Warnings / Caveats")
-                            conf_out2 = gr.Textbox(label="Confidence")
+                            conf_out2 = gr.Textbox(label="Display assessment")
 
                     eng_btn.click(
                         craft_tab,
@@ -158,6 +170,12 @@ def create_demo(model_path: Optional[str] = None):
 
 
 def launch(model_path: Optional[str] = None, share: bool = False, port: int = 7860):
+    if model_path:
+        from cuneiscribe.models.translator import AkkadianTranslator, ModelSourceError
+        try:
+            AkkadianTranslator(model_path).check_source()
+        except ModelSourceError as exc:
+            raise SystemExit(f"cuneiscribe demo: {exc}") from exc
     demo = create_demo(model_path)
     demo.launch(share=share, server_port=port)
 

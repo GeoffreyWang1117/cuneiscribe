@@ -81,7 +81,8 @@ def validate(transliteration: str, source_text: str = "") -> ValidationResult:
     stripped = re.sub(r"[<>]", "", stripped)     # Remove gap markers
     suspicious = re.findall(r"[^\w\s\-₀₁₂₃₄₅₆₇₈₉.,;:šṣṭḫŠṢṬḪāēīūÂÊÎÛàèìùáéíú]", stripped)
     if len(suspicious) > len(words) * 0.2:
-        issues.append(f"Contains {len(suspicious)} unexpected characters: {''.join(set(suspicious)[:10])}")
+        sample = "".join(list(dict.fromkeys(suspicious))[:10])
+        issues.append(f"Contains {len(suspicious)} unexpected characters: {sample}")
         score -= 0.2
 
     # --- Check 4: Task prefix leakage ---

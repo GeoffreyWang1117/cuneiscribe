@@ -39,9 +39,27 @@ import evaluate
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-PROJECT_ROOT = Path("/home/coder-gw/kaggle/DPC-Akkadian2English")
-AKKADEMIA_DIR = PROJECT_ROOT / "baselines" / "Akkademia" / "NMT_input"
-KAGGLE_DIR = PROJECT_ROOT / "data" / "kaggle"
+# Data and experiment root: baselines/Akkademia/NMT_input, data/kaggle and
+# experiments/ live under it. Set it with --project_root or CUNEISCRIBE_TRAIN_ROOT;
+# there is no machine-specific default.
+PROJECT_ROOT: Optional[Path] = None
+AKKADEMIA_DIR: Optional[Path] = None
+KAGGLE_DIR: Optional[Path] = None
+
+
+def configure_root(value: Optional[str]) -> Path:
+    """Resolve the data root and check it before any model or GPU is touched."""
+    global PROJECT_ROOT, AKKADEMIA_DIR, KAGGLE_DIR
+    value = value or os.environ.get("CUNEISCRIBE_TRAIN_ROOT")
+    if not value:
+        raise SystemExit("Set the data root with --project_root or CUNEISCRIBE_TRAIN_ROOT "
+                         "(it holds baselines/Akkademia/NMT_input and data/kaggle)")
+    PROJECT_ROOT = Path(value).expanduser().resolve()
+    AKKADEMIA_DIR = PROJECT_ROOT / "baselines" / "Akkademia" / "NMT_input"
+    KAGGLE_DIR = PROJECT_ROOT / "data" / "kaggle"
+    if not AKKADEMIA_DIR.is_dir():
+        raise SystemExit(f"No Akkademia corpus at {AKKADEMIA_DIR}")
+    return PROJECT_ROOT
 
 
 # ============================================================
@@ -324,7 +342,10 @@ def main():
     parser.add_argument("--eval_steps", type=int, default=1000)
     parser.add_argument("--save_steps", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--project_root", type=str, default=None,
+                        help="Data root (default: $CUNEISCRIBE_TRAIN_ROOT)")
     args = parser.parse_args()
+    configure_root(args.project_root)
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
